@@ -1,11 +1,13 @@
 from typing import Optional, List
 from fastapi import FastAPI, Depends, HTTPException, Header
 from pydantic import BaseModel, EmailStr
+from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 from datetime import datetime
 from jose import jwt, JWTError
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
+
 
 
 from database import engine, SessionLocal, Base
@@ -15,10 +17,34 @@ from auth import hash_password, verify_password, create_access_token, create_ref
 app = FastAPI()
 bearer_scheme = HTTPBearer()
 
+FREE_CHILD_LIMIT = 3
+PREMIUM_PRICE_USD = 10
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origin_regex=r"^http://(localhost|127\.0\.0\.1)(:\d+)?$",
+    allow_methods=["*"],
+    allow_headers=["*"],
+    allow_credentials=False,
+)
+
 @app.on_event("startup")
 def on_startup():
     # Create tables when app starts
     Base.metadata.create_all(bind=engine)
+    ensure_user_columns()
+
+
+def ensure_user_columns():
+    inspector = inspect(engine)
+    if "users" not in inspector.get_table_names():
+        return
+    columns = {col["name"] for col in inspector.get_columns("users")}
+    if "is_premium" not in columns:
+        with engine.begin() as conn:
+            conn.exec_driver_sql(
+                "ALTER TABLE users ADD COLUMN is_premium BOOLEAN NOT NULL DEFAULT 0"
+            )
 
 
 def get_db():
@@ -46,6 +72,7 @@ def user_to_json(u: User):
         "role": u.role,
         "name": u.name,
         "is_active": bool(u.is_active),
+        "is_premium": bool(u.is_premium),
         "created_at": _iso_z(u.created_at),
         "updated_at": _iso_z(u.updated_at),
     }
@@ -108,12 +135,14 @@ class RefreshIn(BaseModel):
 class ChildCreate(BaseModel):
     name: str
     picture_password: List[str]
+    parent_email: Optional[EmailStr] = None
 
     class Config:
         schema_extra = {
             "example": {
                 "name": "Alice",
-                "picture_password": ["cat","dog","apple"]
+                "picture_password": ["cat","dog","apple"],
+                "parent_email": "parent@example.com"
             }
         }
 
@@ -127,6 +156,21 @@ class ChildLoginIn(BaseModel):
             "example": {
                 "child_id": 1,
                 "picture_password": ["cat","dog","apple"]
+            }
+        }
+
+
+class ChildRegisterIn(BaseModel):
+    name: str
+    picture_password: List[str]
+    parent_email: EmailStr
+
+    class Config:
+        schema_extra = {
+            "example": {
+                "name": "Alice",
+                "picture_password": ["cat","dog","apple"],
+                "parent_email": "parent@example.com"
             }
         }
 
@@ -206,7 +250,40 @@ def create_child(
     data: ChildCreate,
     authorization: Optional[str] = Header(default=None),
     db: Session = Depends(get_db),
-):  # Require parent JWT
+):  # Require parent JWT unless parent_email provided
+    if data.parent_email:
+        parent = db.query(User).filter(User.email == data.parent_email).first()
+        if not parent:
+            raise HTTPException(status_code=404, detail="Parent not found")
+    else:
+        parent_id = decode_bearer(authorization)
+        if not parent_id:
+            raise HTTPException(status_code=401, detail="Invalid token payload")
+
+        parent = db.query(User).filter(User.id == int(parent_id)).first()
+        if not parent:
+            raise HTTPException(status_code=404, detail="Parent not found")
+
+    _enforce_child_limit(parent, db)
+    _ensure_unique_child_name(parent, data.name, db)
+
+    child = ChildProfile(
+        parent_id=parent.id,
+        name=data.name,
+        picture_password=data.picture_password,
+    )
+    db.add(child)
+    db.commit()
+    db.refresh(child)
+
+    return {"child": child_to_json(child)}
+
+
+@app.get("/children")
+def list_children(
+    authorization: Optional[str] = Header(default=None),
+    db: Session = Depends(get_db),
+):
     parent_id = decode_bearer(authorization)
     if not parent_id:
         raise HTTPException(status_code=401, detail="Invalid token payload")
@@ -215,10 +292,27 @@ def create_child(
     if not parent:
         raise HTTPException(status_code=404, detail="Parent not found")
 
+    children = (
+        db.query(ChildProfile)
+        .filter(ChildProfile.parent_id == parent.id)
+        .all()
+    )
+    return {"children": [child_to_json(child) for child in children]}
+
+
+@app.post("/auth/child/register")
+def child_register(payload: ChildRegisterIn, db: Session = Depends(get_db)):
+    parent = db.query(User).filter(User.email == payload.parent_email).first()
+    if not parent:
+        raise HTTPException(status_code=404, detail="Parent not found")
+
+    _enforce_child_limit(parent, db)
+    _ensure_unique_child_name(parent, payload.name, db)
+
     child = ChildProfile(
         parent_id=parent.id,
-        name=data.name,
-        picture_password=data.picture_password,
+        name=payload.name,
+        picture_password=payload.picture_password,
     )
     db.add(child)
     db.commit()
@@ -262,14 +356,41 @@ def get_current_user_id(
     except JWTError:
         raise HTTPException(status_code=401, detail="Invalid token")
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "http://localhost:8080",
-    ],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+
+def _enforce_child_limit(parent: User, db: Session):
+    child_count = (
+        db.query(ChildProfile)
+        .filter(ChildProfile.parent_id == parent.id)
+        .count()
+    )
+    if not parent.is_premium and child_count >= FREE_CHILD_LIMIT:
+        raise HTTPException(
+            status_code=402,
+            detail={
+                "code": "CHILD_LIMIT_REACHED",
+                "message": f"Free plan limit reached ({FREE_CHILD_LIMIT}). Upgrade to add more children.",
+                "limit": FREE_CHILD_LIMIT,
+                "current_count": child_count,
+                "price_usd": PREMIUM_PRICE_USD,
+                "currency": "USD",
+            },
+        )
+
+
+def _ensure_unique_child_name(parent: User, name: str, db: Session):
+    existing = (
+        db.query(ChildProfile)
+        .filter(
+            ChildProfile.parent_id == parent.id,
+            ChildProfile.name == name,
+        )
+        .first()
+    )
+    if existing:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "CHILD_NAME_EXISTS",
+                "message": "Child name already exists for this parent.",
+            },
+        )

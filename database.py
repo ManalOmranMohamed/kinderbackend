@@ -1,7 +1,11 @@
+from pathlib import Path
+
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, declarative_base
 
-DATABASE_URL = "sqlite:///./kinder.db"
+BASE_DIR = Path(__file__).resolve().parent
+DB_PATH = BASE_DIR / "kinder.db"
+DATABASE_URL = f"sqlite:///{DB_PATH.as_posix()}"
 
 engine = create_engine(
     DATABASE_URL, connect_args={"check_same_thread": False}

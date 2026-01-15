@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, DateTime, Boolean, func, ForeignKey, JSON
+from sqlalchemy import Column, Integer, String, DateTime, Boolean, func, ForeignKey, JSON, text
 from sqlalchemy.orm import relationship
 from database import Base
 
@@ -11,6 +11,7 @@ class User(Base):
     name = Column(String, nullable=True)
     role = Column(String, nullable=False, default="parent")
     is_active = Column(Boolean, default=True, nullable=False)
+    is_premium = Column(Boolean, default=False, nullable=False, server_default=text("0"))
 
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
