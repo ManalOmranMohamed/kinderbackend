@@ -1,0 +1,49 @@
+from typing import Dict, Optional
+
+from models import ChildProfile, Notification, User
+from plan_service import get_plan_features, get_plan_limits, get_user_plan
+
+
+def _iso_z(dt: Optional[object]) -> Optional[str]:
+    if not dt:
+        return None
+    s = dt.isoformat()
+    if s.endswith("Z") or s.endswith("+00:00"):
+        return s
+    return s + "Z"
+
+
+def user_to_json(user: User) -> Dict:
+    plan = get_user_plan(user)
+    return {
+        "id": user.id,
+        "email": user.email,
+        "role": user.role,
+        "name": user.name,
+        "is_active": bool(user.is_active),
+        "plan": plan,
+        "limits": get_plan_limits(plan),
+        "features": get_plan_features(plan),
+        "created_at": _iso_z(user.created_at),
+        "updated_at": _iso_z(user.updated_at),
+    }
+
+
+def child_to_json(child: ChildProfile) -> Dict:
+    return {
+        "id": child.id,
+        "parent_id": child.parent_id,
+        "name": child.name,
+        "created_at": _iso_z(child.created_at),
+    }
+
+
+def notification_to_json(notification: Notification) -> Dict:
+    return {
+        "id": notification.id,
+        "type": notification.type,
+        "title": notification.title,
+        "body": notification.body,
+        "is_read": bool(notification.is_read),
+        "created_at": _iso_z(notification.created_at),
+    }

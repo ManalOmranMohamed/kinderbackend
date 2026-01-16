@@ -5,19 +5,23 @@ from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 from datetime import datetime
 from jose import jwt, JWTError
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
 
-
-
-from database import engine, SessionLocal, Base
+from database import engine, Base
 from models import User, ChildProfile
 from auth import hash_password, verify_password, create_access_token, create_refresh_token, SECRET_KEY, ALGORITHM
+from deps import decode_bearer, get_db, get_current_user
+from plan_service import PLAN_FREE, PLAN_LIMITS, get_user_plan
+from serializers import child_to_json, user_to_json
+from routers.subscription import router as subscription_router
+from routers.auth import router as auth_router
+from routers.notifications import router as notifications_router
+from routers.privacy import router as privacy_router
+from routers.content import router as content_router
+from routers.support import router as support_router
+from routers.features import router as features_router
 
 app = FastAPI()
-bearer_scheme = HTTPBearer()
-
-FREE_CHILD_LIMIT = 3
 PREMIUM_PRICE_USD = 10
 
 app.add_middleware(
@@ -28,9 +32,9 @@ app.add_middleware(
     allow_credentials=False,
 )
 
+
 @app.on_event("startup")
 def on_startup():
-    # Create tables when app starts
     Base.metadata.create_all(bind=engine)
     ensure_user_columns()
 
@@ -40,62 +44,14 @@ def ensure_user_columns():
     if "users" not in inspector.get_table_names():
         return
     columns = {col["name"] for col in inspector.get_columns("users")}
-    if "is_premium" not in columns:
-        with engine.begin() as conn:
+    with engine.begin() as conn:
+        if "plan" not in columns:
+            conn.exec_driver_sql("ALTER TABLE users ADD COLUMN plan TEXT NOT NULL DEFAULT 'FREE'")
+            columns.add("plan")
+        if "is_premium" in columns and "plan" in columns:
             conn.exec_driver_sql(
-                "ALTER TABLE users ADD COLUMN is_premium BOOLEAN NOT NULL DEFAULT 0"
+                "UPDATE users SET plan = 'PREMIUM' WHERE is_premium = 1 AND (plan IS NULL OR plan = 'FREE')"
             )
-
-
-def get_db():
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
-def _iso_z(dt):
-    if not dt:
-        return None
-    s = dt.isoformat()
-    # Ensure trailing Z for UTC-like naive datetimes
-    if s.endswith("Z") or s.endswith("+00:00"):
-        return s
-    return s + "Z"
-
-
-def user_to_json(u: User):
-    return {
-        "id": u.id,
-        "email": u.email,
-        "role": u.role,
-        "name": u.name,
-        "is_active": bool(u.is_active),
-        "is_premium": bool(u.is_premium),
-        "created_at": _iso_z(u.created_at),
-        "updated_at": _iso_z(u.updated_at),
-    }
-
-
-def child_to_json(c: ChildProfile):
-    return {
-        "id": c.id,
-        "parent_id": c.parent_id,
-        "name": c.name,
-        "created_at": _iso_z(c.created_at),
-    }
-
-
-def decode_bearer(authorization: Optional[str]):
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Missing token")
-    token = authorization.replace("Bearer ", "").strip()
-    try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        return payload.get("sub")
-    except JWTError:
-        raise HTTPException(status_code=401, detail="Invalid token")
 
 
 class RegisterIn(BaseModel):
@@ -110,7 +66,7 @@ class RegisterIn(BaseModel):
                 "name": "Parent Name",
                 "email": "parent@example.com",
                 "password": "secret123",
-                "confirmPassword": "secret123"
+                "confirmPassword": "secret123",
             }
         }
 
@@ -123,7 +79,7 @@ class LoginIn(BaseModel):
         schema_extra = {
             "example": {
                 "email": "parent@example.com",
-                "password": "secret123"
+                "password": "secret123",
             }
         }
 
@@ -141,8 +97,8 @@ class ChildCreate(BaseModel):
         schema_extra = {
             "example": {
                 "name": "Alice",
-                "picture_password": ["cat","dog","apple"],
-                "parent_email": "parent@example.com"
+                "picture_password": ["cat", "dog", "apple"],
+                "parent_email": "parent@example.com",
             }
         }
 
@@ -155,7 +111,7 @@ class ChildLoginIn(BaseModel):
         schema_extra = {
             "example": {
                 "child_id": 1,
-                "picture_password": ["cat","dog","apple"]
+                "picture_password": ["cat", "dog", "apple"],
             }
         }
 
@@ -169,8 +125,8 @@ class ChildRegisterIn(BaseModel):
         schema_extra = {
             "example": {
                 "name": "Alice",
-                "picture_password": ["cat","dog","apple"],
-                "parent_email": "parent@example.com"
+                "picture_password": ["cat", "dog", "apple"],
+                "parent_email": "parent@example.com",
             }
         }
 
@@ -196,6 +152,7 @@ def register(payload: RegisterIn, db: Session = Depends(get_db)):
             role="parent",
             name=payload.name,
             is_active=True,
+            plan=PLAN_FREE,
             created_at=now,
             updated_at=now,
         )
@@ -211,9 +168,8 @@ def register(payload: RegisterIn, db: Session = Depends(get_db)):
         }
     except HTTPException:
         raise
-    except Exception as e:
-        # Return error detail for debugging (temporary)
-        raise HTTPException(status_code=500, detail=f"Register error: {e}")
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Register error: {exc}")
 
 
 @app.post("/auth/login")
@@ -223,6 +179,7 @@ def login(payload: LoginIn, db: Session = Depends(get_db)):
         raise HTTPException(status_code=401, detail="Invalid credentials")
 
     user.updated_at = datetime.utcnow()
+    db.add(user)
     db.commit()
     db.refresh(user)
 
@@ -250,20 +207,8 @@ def create_child(
     data: ChildCreate,
     authorization: Optional[str] = Header(default=None),
     db: Session = Depends(get_db),
-):  # Require parent JWT unless parent_email provided
-    if data.parent_email:
-        parent = db.query(User).filter(User.email == data.parent_email).first()
-        if not parent:
-            raise HTTPException(status_code=404, detail="Parent not found")
-    else:
-        parent_id = decode_bearer(authorization)
-        if not parent_id:
-            raise HTTPException(status_code=401, detail="Invalid token payload")
-
-        parent = db.query(User).filter(User.id == int(parent_id)).first()
-        if not parent:
-            raise HTTPException(status_code=404, detail="Parent not found")
-
+):
+    parent = _resolve_parent(data.parent_email, authorization, db)
     _enforce_child_limit(parent, db)
     _ensure_unique_child_name(parent, data.name, db)
 
@@ -281,23 +226,32 @@ def create_child(
 
 @app.get("/children")
 def list_children(
-    authorization: Optional[str] = Header(default=None),
     db: Session = Depends(get_db),
+    parent: User = Depends(get_current_user),
 ):
-    parent_id = decode_bearer(authorization)
-    if not parent_id:
-        raise HTTPException(status_code=401, detail="Invalid token payload")
-
-    parent = db.query(User).filter(User.id == int(parent_id)).first()
-    if not parent:
-        raise HTTPException(status_code=404, detail="Parent not found")
-
     children = (
         db.query(ChildProfile)
         .filter(ChildProfile.parent_id == parent.id)
         .all()
     )
     return {"children": [child_to_json(child) for child in children]}
+
+
+@app.delete("/children/{child_id}")
+def delete_child(
+    child_id: int,
+    db: Session = Depends(get_db),
+    parent: User = Depends(get_current_user),
+):
+    child = db.query(ChildProfile).filter(ChildProfile.id == child_id).first()
+    if not child:
+        raise HTTPException(status_code=404, detail="Child not found")
+    if child.parent_id != parent.id:
+        raise HTTPException(status_code=403, detail="Forbidden")
+
+    db.delete(child)
+    db.commit()
+    return {"success": True}
 
 
 @app.post("/auth/child/register")
@@ -328,7 +282,6 @@ def child_login(payload: ChildLoginIn, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Child not found")
 
     stored = child.picture_password or []
-    # Validate exact order and items
     if stored != payload.picture_password:
         raise HTTPException(status_code=401, detail="Invalid picture password")
 
@@ -336,40 +289,49 @@ def child_login(payload: ChildLoginIn, db: Session = Depends(get_db)):
 
 
 @app.get("/auth/me")
-def me(authorization: Optional[str] = Header(default=None), db: Session = Depends(get_db)):
-    user_id = decode_bearer(authorization)
-    if not user_id:
-        raise HTTPException(status_code=401, detail="Invalid token payload")
-
-    user = db.query(User).filter(User.id == int(user_id)).first()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+def me(user: User = Depends(get_current_user)):
     return {"user": user_to_json(user)}
 
-def get_current_user_id(
-    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
-):
-    token = credentials.credentials
-    try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        return payload["sub"]
-    except JWTError:
-        raise HTTPException(status_code=401, detail="Invalid token")
+
+def _resolve_parent(
+    parent_email: Optional[str],
+    authorization: Optional[str],
+    db: Session,
+) -> User:
+    if parent_email:
+        parent = db.query(User).filter(User.email == parent_email).first()
+        if not parent:
+            raise HTTPException(status_code=404, detail="Parent not found")
+        return parent
+
+    parent_id = decode_bearer(authorization)
+    if not parent_id:
+        raise HTTPException(status_code=401, detail="Invalid token payload")
+
+    parent = db.query(User).filter(User.id == int(parent_id)).first()
+    if not parent:
+        raise HTTPException(status_code=404, detail="Parent not found")
+    return parent
 
 
 def _enforce_child_limit(parent: User, db: Session):
+    plan = get_user_plan(parent)
+    limit = PLAN_LIMITS.get(plan)
+    if limit is None:
+        return
     child_count = (
         db.query(ChildProfile)
         .filter(ChildProfile.parent_id == parent.id)
         .count()
     )
-    if not parent.is_premium and child_count >= FREE_CHILD_LIMIT:
+    if child_count >= limit:
         raise HTTPException(
             status_code=402,
             detail={
                 "code": "CHILD_LIMIT_REACHED",
-                "message": f"Free plan limit reached ({FREE_CHILD_LIMIT}). Upgrade to add more children.",
-                "limit": FREE_CHILD_LIMIT,
+                "message": f"Plan limit reached ({limit}). Upgrade to add more children.",
+                "plan": plan,
+                "limit": limit,
                 "current_count": child_count,
                 "price_usd": PREMIUM_PRICE_USD,
                 "currency": "USD",
@@ -380,10 +342,7 @@ def _enforce_child_limit(parent: User, db: Session):
 def _ensure_unique_child_name(parent: User, name: str, db: Session):
     existing = (
         db.query(ChildProfile)
-        .filter(
-            ChildProfile.parent_id == parent.id,
-            ChildProfile.name == name,
-        )
+        .filter(ChildProfile.parent_id == parent.id, ChildProfile.name == name)
         .first()
     )
     if existing:
@@ -394,3 +353,12 @@ def _ensure_unique_child_name(parent: User, name: str, db: Session):
                 "message": "Child name already exists for this parent.",
             },
         )
+
+
+app.include_router(subscription_router)
+app.include_router(auth_router)
+app.include_router(notifications_router)
+app.include_router(privacy_router)
+app.include_router(content_router)
+app.include_router(support_router)
+app.include_router(features_router)
