@@ -20,7 +20,7 @@ PLAN_LIMITS: Dict[str, Optional[int]] = {
 
 PLAN_FEATURES: Dict[str, Dict[str, bool]] = {
     PLAN_FREE: {
-        "advanced_reports": False,
+        "advanced_reports": True,
         "ai_insights_pro": False,
         "offline_downloads": False,
         "priority_support": False,
