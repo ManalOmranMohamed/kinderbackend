@@ -20,21 +20,43 @@ PLAN_LIMITS: Dict[str, Optional[int]] = {
 
 PLAN_FEATURES: Dict[str, Dict[str, bool]] = {
     PLAN_FREE: {
-        "advanced_reports": True,
-        "ai_insights_pro": False,
+        # Basic features available to all free users
+        "basic_reports": True,
+        "basic_notifications": True,
+        "basic_parental_controls": True,
+        
+        # Premium-only features
+        "advanced_reports": False,        # ✓ FIXED: was True
+        "ai_insights": False,
+        "smart_notifications": False,
         "offline_downloads": False,
+        "multiple_children": False,
         "priority_support": False,
     },
     PLAN_PREMIUM: {
+        # Inherits all free tier features
+        "basic_reports": True,
+        "basic_notifications": True,
+        "basic_parental_controls": True,
+        
+        # Premium-specific features
         "advanced_reports": True,
-        "ai_insights_pro": True,
+        "ai_insights": True,
+        "smart_notifications": True,
         "offline_downloads": True,
+        "multiple_children": False,       # Limited to 3 children (enforced via PLAN_LIMITS)
         "priority_support": False,
     },
     PLAN_FAMILY_PLUS: {
+        # All features enabled
+        "basic_reports": True,
+        "basic_notifications": True,
+        "basic_parental_controls": True,
         "advanced_reports": True,
-        "ai_insights_pro": True,
+        "ai_insights": True,
+        "smart_notifications": True,
         "offline_downloads": True,
+        "multiple_children": True,        # Unlimited children (9999)
         "priority_support": True,
     },
 }

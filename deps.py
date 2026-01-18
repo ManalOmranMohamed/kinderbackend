@@ -1,4 +1,5 @@
 from typing import Optional
+import logging
 
 from fastapi import Depends, Header, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -9,6 +10,7 @@ from auth import ALGORITHM, SECRET_KEY
 from database import SessionLocal
 from models import User
 
+logger = logging.getLogger(__name__)
 security = HTTPBearer(auto_error=False)
 
 def get_db():
@@ -51,3 +53,44 @@ def get_current_user(
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     return user
+
+
+def require_feature(feature_name: str):
+    """
+    Dependency factory for feature-gated endpoints.
+    
+    Usage:
+        @router.get("/reports/basic")
+        def get_basic_reports(user: User = Depends(require_feature("basic_reports"))):
+            return {"reports": []}
+    
+    Args:
+        feature_name: The feature to require (e.g., "advanced_reports")
+    
+    Raises:
+        HTTPException(403): If feature not available in user's plan
+    
+    Returns:
+        User object if feature is available
+    """
+    from plan_service import feature_enabled, get_user_plan
+    
+    def check_feature(user: User = Depends(get_current_user)) -> User:
+        plan = get_user_plan(user)
+        if not feature_enabled(plan, feature_name):
+            logger.warning(
+                f"Access denied to feature '{feature_name}' for user {user.id} on plan {plan}"
+            )
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "FEATURE_NOT_AVAILABLE",
+                    "message": f"Feature '{feature_name}' not available in {plan} plan",
+                    "feature": feature_name,
+                    "current_plan": plan,
+                    "hint": f"Upgrade to access {feature_name}",
+                },
+            )
+        return user
+    
+    return check_feature

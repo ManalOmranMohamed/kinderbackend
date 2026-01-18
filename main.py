@@ -1,4 +1,6 @@
 from typing import Optional, List
+import logging
+import logging.handlers
 from fastapi import FastAPI, Depends, HTTPException, Header
 from pydantic import BaseModel, EmailStr
 from sqlalchemy import inspect
@@ -20,6 +22,18 @@ from routers.privacy import router as privacy_router
 from routers.content import router as content_router
 from routers.support import router as support_router
 from routers.features import router as features_router
+
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    handlers=[
+        logging.FileHandler('app.log'),
+        logging.StreamHandler()
+    ]
+)
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI()
 PREMIUM_PRICE_USD = 10
