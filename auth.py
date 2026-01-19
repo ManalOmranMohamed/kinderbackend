@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from typing import Optional, Dict
 from jose import jwt
 import bcrypt
 
@@ -15,12 +16,16 @@ def verify_password(password: str, password_hash: str) -> bool:
     except Exception:
         return False
 
-def create_token(subject: str, minutes: int) -> str:
+def create_token(subject: str, minutes: int, extra_claims: Optional[Dict] = None) -> str:
     expire = datetime.utcnow() + timedelta(minutes=minutes)
-    return jwt.encode({"sub": subject, "exp": expire}, SECRET_KEY, algorithm=ALGORITHM)
+    payload = {"sub": subject, "exp": expire}
+    if extra_claims:
+        payload.update(extra_claims)
+    return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
 
-def create_access_token(user_id: str) -> str:
-    return create_token(user_id, minutes=60)
+def create_access_token(user_id: str, token_version: Optional[int] = None) -> str:
+    extra_claims = {"token_version": token_version} if token_version is not None else None
+    return create_token(user_id, minutes=60, extra_claims=extra_claims)
 
-def create_refresh_token(user_id: str) -> str:
-    return create_token(user_id, minutes=60 * 24 * 7)  # 7 days
+def create_refresh_token(user_id: str, token_version: int = 0) -> str:
+    return create_token(user_id, minutes=60 * 24 * 7, extra_claims={"token_version": token_version})  # 7 days

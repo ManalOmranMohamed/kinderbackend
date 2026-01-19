@@ -1,4 +1,5 @@
 from typing import Dict, Optional
+from datetime import date
 
 from models import ChildProfile, Notification, User
 from plan_service import get_plan_features, get_plan_limits, get_user_plan
@@ -11,6 +12,20 @@ def _iso_z(dt: Optional[object]) -> Optional[str]:
     if s.endswith("Z") or s.endswith("+00:00"):
         return s
     return s + "Z"
+
+
+def _iso_date(d: Optional[date]) -> Optional[str]:
+    if not d:
+        return None
+    return d.isoformat()
+
+
+def _age_from_dob(dob: Optional[date]) -> Optional[int]:
+    if not dob:
+        return None
+    today = date.today()
+    age = today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
+    return max(age, 0)
 
 
 def user_to_json(user: User) -> Dict:
@@ -34,6 +49,8 @@ def child_to_json(child: ChildProfile) -> Dict:
         "id": child.id,
         "parent_id": child.parent_id,
         "name": child.name,
+        "date_of_birth": _iso_date(getattr(child, "date_of_birth", None)),
+        "age": _age_from_dob(getattr(child, "date_of_birth", None)),
         "created_at": _iso_z(child.created_at),
     }
 

@@ -3,9 +3,9 @@ import logging
 import logging.handlers
 from fastapi import FastAPI, Depends, HTTPException, Header
 from pydantic import BaseModel, EmailStr
-from sqlalchemy import inspect
+from sqlalchemy import inspect, func
 from sqlalchemy.orm import Session
-from datetime import datetime
+from datetime import datetime, date
 from jose import jwt, JWTError
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -15,7 +15,7 @@ from auth import hash_password, verify_password, create_access_token, create_ref
 from deps import decode_bearer, get_db, get_current_user
 from plan_service import PLAN_FREE, PLAN_LIMITS, get_user_plan
 from serializers import child_to_json, user_to_json
-from routers.subscription import router as subscription_router
+from routers.subscription import router as subscription_router, public_router as subscription_public_router, billing_router as subscription_billing_router
 from routers.auth import router as auth_router
 from routers.notifications import router as notifications_router
 from routers.privacy import router as privacy_router
@@ -51,6 +51,7 @@ app.add_middleware(
 def on_startup():
     Base.metadata.create_all(bind=engine)
     ensure_user_columns()
+    ensure_child_columns()
 
 
 def ensure_user_columns():
@@ -66,6 +67,19 @@ def ensure_user_columns():
             conn.exec_driver_sql(
                 "UPDATE users SET plan = 'PREMIUM' WHERE is_premium = 1 AND (plan IS NULL OR plan = 'FREE')"
             )
+        if "token_version" not in columns:
+            conn.exec_driver_sql("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0")
+            columns.add("token_version")
+
+
+def ensure_child_columns():
+    inspector = inspect(engine)
+    if "child_profiles" not in inspector.get_table_names():
+        return
+    columns = {col["name"] for col in inspector.get_columns("child_profiles")}
+    with engine.begin() as conn:
+        if "date_of_birth" not in columns:
+            conn.exec_driver_sql("ALTER TABLE child_profiles ADD COLUMN date_of_birth DATE")
 
 
 class RegisterIn(BaseModel):
@@ -105,6 +119,7 @@ class RefreshIn(BaseModel):
 class ChildCreate(BaseModel):
     name: str
     picture_password: List[str]
+    date_of_birth: Optional[date] = None
     parent_email: Optional[EmailStr] = None
 
     class Config:
@@ -133,6 +148,7 @@ class ChildLoginIn(BaseModel):
 class ChildRegisterIn(BaseModel):
     name: str
     picture_password: List[str]
+    date_of_birth: Optional[date] = None
     parent_email: EmailStr
 
     class Config:
@@ -153,15 +169,16 @@ def root():
 @app.post("/auth/register")
 def register(payload: RegisterIn, db: Session = Depends(get_db)):
     try:
+        normalized_email = normalize_email(payload.email)
         if payload.password != payload.confirmPassword:
             raise HTTPException(status_code=400, detail="Passwords do not match")
 
-        if db.query(User).filter(User.email == payload.email).first():
+        if db.query(User).filter(func.lower(User.email) == normalized_email).first():
             raise HTTPException(status_code=400, detail="Email already registered")
 
         now = datetime.utcnow()
         user = User(
-            email=payload.email,
+            email=normalized_email,
             password_hash=hash_password(payload.password),
             role="parent",
             name=payload.name,
@@ -176,7 +193,7 @@ def register(payload: RegisterIn, db: Session = Depends(get_db)):
 
         return {
             "access_token": create_access_token(str(user.id)),
-            "refresh_token": create_refresh_token(str(user.id)),
+            "refresh_token": create_refresh_token(str(user.id), user.token_version),
             "token_type": "bearer",
             "user": user_to_json(user),
         }
@@ -188,7 +205,8 @@ def register(payload: RegisterIn, db: Session = Depends(get_db)):
 
 @app.post("/auth/login")
 def login(payload: LoginIn, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.email == payload.email).first()
+    normalized_email = normalize_email(payload.email)
+    user = db.query(User).filter(func.lower(User.email) == normalized_email).first()
     if not user or not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid credentials")
 
@@ -199,18 +217,25 @@ def login(payload: LoginIn, db: Session = Depends(get_db)):
 
     return {
         "access_token": create_access_token(str(user.id)),
-        "refresh_token": create_refresh_token(str(user.id)),
+        "refresh_token": create_refresh_token(str(user.id), user.token_version),
         "token_type": "bearer",
         "user": user_to_json(user),
     }
 
 
 @app.post("/auth/refresh")
-def refresh(payload: RefreshIn):
+def refresh(payload: RefreshIn, db: Session = Depends(get_db)):
     try:
         decoded = jwt.decode(payload.refresh_token, SECRET_KEY, algorithms=[ALGORITHM])
         user_id = decoded.get("sub")
+        token_version = decoded.get("token_version", 0)
     except JWTError:
+        raise HTTPException(status_code=401, detail="Invalid refresh token")
+
+    user = db.query(User).filter(User.id == int(user_id)).first()
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid refresh token")
+    if int(token_version) != int(getattr(user, "token_version", 0)):
         raise HTTPException(status_code=401, detail="Invalid refresh token")
 
     return {"access_token": create_access_token(str(user_id)), "token_type": "bearer"}
@@ -230,6 +255,7 @@ def create_child(
         parent_id=parent.id,
         name=data.name,
         picture_password=data.picture_password,
+        date_of_birth=data.date_of_birth,
     )
     db.add(child)
     db.commit()
@@ -270,7 +296,8 @@ def delete_child(
 
 @app.post("/auth/child/register")
 def child_register(payload: ChildRegisterIn, db: Session = Depends(get_db)):
-    parent = db.query(User).filter(User.email == payload.parent_email).first()
+    parent_email = normalize_email(payload.parent_email)
+    parent = db.query(User).filter(func.lower(User.email) == parent_email).first()
     if not parent:
         raise HTTPException(status_code=404, detail="Parent not found")
 
@@ -281,6 +308,7 @@ def child_register(payload: ChildRegisterIn, db: Session = Depends(get_db)):
         parent_id=parent.id,
         name=payload.name,
         picture_password=payload.picture_password,
+        date_of_birth=payload.date_of_birth,
     )
     db.add(child)
     db.commit()
@@ -313,7 +341,8 @@ def _resolve_parent(
     db: Session,
 ) -> User:
     if parent_email:
-        parent = db.query(User).filter(User.email == parent_email).first()
+        normalized_email = normalize_email(parent_email)
+        parent = db.query(User).filter(func.lower(User.email) == normalized_email).first()
         if not parent:
             raise HTTPException(status_code=404, detail="Parent not found")
         return parent
@@ -326,6 +355,10 @@ def _resolve_parent(
     if not parent:
         raise HTTPException(status_code=404, detail="Parent not found")
     return parent
+
+
+def normalize_email(email: str) -> str:
+    return email.strip().lower()
 
 
 def _enforce_child_limit(parent: User, db: Session):
@@ -370,9 +403,16 @@ def _ensure_unique_child_name(parent: User, name: str, db: Session):
 
 
 app.include_router(subscription_router)
+app.include_router(subscription_public_router)
+app.include_router(subscription_billing_router)
 app.include_router(auth_router)
 app.include_router(notifications_router)
 app.include_router(privacy_router)
 app.include_router(content_router)
 app.include_router(support_router)
 app.include_router(features_router)
+
+# Ensure database schema is ready even if the startup event is skipped (e.g., some tests).
+Base.metadata.create_all(bind=engine)
+ensure_user_columns()
+ensure_child_columns()

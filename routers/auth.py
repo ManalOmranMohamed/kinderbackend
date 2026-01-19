@@ -35,11 +35,10 @@ class ChangePasswordRequest(BaseModel):
     currentPassword: str = Field(..., min_length=1, alias="current_password")
     newPassword: str = Field(
         ...,
-        min_length=MIN_PASSWORD_LENGTH,
         alias="new_password",
         description="Must contain uppercase, digit, and special character"
     )
-    confirmPassword: str = Field(..., min_length=MIN_PASSWORD_LENGTH, alias="confirm_password")
+    confirmPassword: str = Field(..., alias="confirm_password")
     
     model_config = ConfigDict(populate_by_name=True)  # Accept both field name and alias
 
@@ -156,6 +155,7 @@ def change_password(
         # Step 4: Hash and update password
         new_hash = hash_password(payload.newPassword)
         user.password_hash = new_hash
+        user.token_version = (user.token_version or 0) + 1
         db.add(user)
         db.commit()
         db.refresh(user)  # CRITICAL: Sync DB state with in-memory object
@@ -177,3 +177,21 @@ def change_password(
             status_code=500,
             detail="Failed to change password. Please try again later."
         )
+
+
+@router.post("/auth/logout")
+def logout(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Invalidate refresh tokens by bumping token version."""
+    try:
+        user.token_version = (user.token_version or 0) + 1
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+        return {"success": True}
+    except Exception as e:
+        db.rollback()
+        logger.error(f"Error during logout for user {user.id}: {str(e)}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to logout")

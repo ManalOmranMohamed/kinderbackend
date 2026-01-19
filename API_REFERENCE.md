@@ -8,6 +8,19 @@ Authorization: Bearer {jwt_token}
 Content-Type: application/json
 ```
 
+## Swagger Authorization (JWT)
+
+1. Open `/docs`
+2. Click **Authorize**
+3. Paste: `Bearer <access_token>`
+4. Click **Authorize** then close the dialog
+5. Call any protected endpoint (e.g. `/auth/change-password`)
+
+## Subscription Activation Endpoint
+
+- Primary: `POST /subscription/select`
+- Alias (frontend compatibility): `POST /subscription/activate`
+
 ## Request Format (Both Work!)
 
 **Web Client (camelCase):**

@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, DateTime, Boolean, func, ForeignKey, JSON, text
+from sqlalchemy import Column, Integer, String, DateTime, Boolean, Date, func, ForeignKey, JSON, text
 from sqlalchemy.orm import relationship
 from database import Base
 
@@ -14,6 +14,7 @@ class User(Base):
     is_premium = Column(Boolean, default=False, nullable=False, server_default=text("0"))
     plan = Column(String, nullable=False, default="FREE", server_default=text("'FREE'"))
 
+    token_version = Column(Integer, default=0, nullable=False, server_default=text("0"))
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
 
@@ -31,6 +32,7 @@ class ChildProfile(Base):
     parent_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     name = Column(String, nullable=False)
     picture_password = Column(JSON, nullable=False)  # Stored as JSON array of strings
+    date_of_birth = Column(Date, nullable=True)
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
 
     parent = relationship("User", back_populates="children")

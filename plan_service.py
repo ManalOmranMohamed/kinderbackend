@@ -63,6 +63,27 @@ PLAN_FEATURES: Dict[str, Dict[str, bool]] = {
 
 FEATURE_FLAGS = list(PLAN_FEATURES[PLAN_FREE].keys())
 
+PLAN_CATALOG: Dict[str, Dict[str, object]] = {
+    PLAN_FREE: {
+        "id": PLAN_FREE,
+        "name": "Free",
+        "price": 0,
+        "period": "month",
+    },
+    PLAN_PREMIUM: {
+        "id": PLAN_PREMIUM,
+        "name": "Premium",
+        "price": 10,
+        "period": "month",
+    },
+    PLAN_FAMILY_PLUS: {
+        "id": PLAN_FAMILY_PLUS,
+        "name": "Family Plus",
+        "price": 20,
+        "period": "month",
+    },
+}
+
 
 def normalize_plan_value(plan: Optional[str]) -> str:
     if not plan:
@@ -101,3 +122,7 @@ def validate_plan_value(plan: str) -> str:
     if normalized not in PLAN_LIMITS:
         raise ValueError("Invalid plan value")
     return normalized
+
+
+def get_plan_catalog() -> Dict[str, Dict[str, object]]:
+    return PLAN_CATALOG

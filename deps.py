@@ -11,7 +11,7 @@ from database import SessionLocal
 from models import User
 
 logger = logging.getLogger(__name__)
-security = HTTPBearer(auto_error=False)
+security = HTTPBearer(auto_error=False, bearerFormat="JWT")
 
 def get_db():
     db = SessionLocal()
@@ -23,7 +23,7 @@ def get_db():
 
 def decode_bearer(authorization: Optional[str]) -> Optional[str]:
     if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Missing token")
+        raise HTTPException(status_code=401, detail="Authentication required")
     token = authorization.replace("Bearer ", "").strip()
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
@@ -37,7 +37,7 @@ def get_current_user(
     db: Session = Depends(get_db),
 ) -> User:
     if creds is None or not creds.credentials:
-        raise HTTPException(status_code=401, detail="Missing token")
+        raise HTTPException(status_code=401, detail="Authentication required")
 
     token = creds.credentials
     try:
