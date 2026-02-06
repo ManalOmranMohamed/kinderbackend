@@ -34,6 +34,9 @@ class ChildProfile(Base):
     picture_password = Column(JSON, nullable=False)  # Stored as JSON array of strings
     date_of_birth = Column(Date, nullable=True)
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
+    age = Column(Integer, nullable=True)
+    avatar = Column(String, nullable=True)
 
     parent = relationship("User", back_populates="children")
 
@@ -76,4 +79,32 @@ class SupportTicket(Base):
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
 
     user = relationship("User", back_populates="support_tickets")
+
+
+class ParentalControl(Base):
+    __tablename__ = "parental_controls"
+
+    id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, unique=True, index=True)
+    daily_limit_enabled = Column(Boolean, default=True, nullable=False)
+    hours_per_day = Column(Integer, default=2, nullable=False)
+    break_reminders_enabled = Column(Boolean, default=True, nullable=False)
+    age_appropriate_only = Column(Boolean, default=True, nullable=False)
+    block_educational = Column(Boolean, default=False, nullable=False)
+    require_approval = Column(Boolean, default=False, nullable=False)
+    sleep_mode = Column(Boolean, default=True, nullable=False)
+    bedtime = Column(String, nullable=True)
+    wake_time = Column(String, nullable=True)
+    emergency_lock = Column(Boolean, default=False, nullable=False)
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class PaymentMethod(Base):
+    __tablename__ = "payment_methods"
+
+    id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    label = Column(String, nullable=False)
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
 

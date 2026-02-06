@@ -45,13 +45,18 @@ def user_to_json(user: User) -> Dict:
 
 
 def child_to_json(child: ChildProfile) -> Dict:
+    stored_age = getattr(child, "age", None)
+    age_from_dob = _age_from_dob(getattr(child, "date_of_birth", None))
+    resolved_age = stored_age if stored_age is not None else age_from_dob
     return {
         "id": child.id,
         "parent_id": child.parent_id,
         "name": child.name,
         "date_of_birth": _iso_date(getattr(child, "date_of_birth", None)),
-        "age": _age_from_dob(getattr(child, "date_of_birth", None)),
+        "age": resolved_age,
+        "avatar": getattr(child, "avatar", None),
         "created_at": _iso_z(child.created_at),
+        "updated_at": _iso_z(getattr(child, "updated_at", None)),
     }
 
 
